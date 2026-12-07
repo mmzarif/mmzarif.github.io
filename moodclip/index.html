@@ -9,8 +9,8 @@ title: MoodClip photo uploader
 <div class="mc">
   <header class="mc-head">
     <h1>MoodClip photo uploader</h1>
-    <p>Put a photo on the MoodClip hair clip over Bluetooth. Pick a photo, choose the
-       part you want, then send it to the clip.</p>
+    <p>Put photos on the MoodClip hair clip over Bluetooth. Pick up to 10, check the
+       part of each that the clip will show, then send them to the clip.</p>
   </header>
 
   <div id="mc-unsupported" class="mc-note mc-warn" hidden>
@@ -23,11 +23,13 @@ title: MoodClip photo uploader
 
   <!-- 1. photo -->
   <section class="mc-step">
-    <h2><span class="mc-num">1</span> Choose a photo</h2>
+    <h2><span class="mc-num">1</span> Choose photos</h2>
     <label id="mc-drop" class="mc-drop">
-      <input id="mc-file" type="file" accept="image/*">
-      <i class="fa-regular fa-image"></i>
-      <span>Click to choose a photo, or drop one here</span>
+      <input id="mc-file" type="file" accept="image/*" multiple>
+      <i class="fa-regular fa-images"></i>
+      <span>Click to choose photos, or drop them here</span>
+      <span class="mc-small">Pick several at once, up to 10. On iPhone, your Favorites
+        album is a handy place to pick from.</span>
     </label>
     <p id="mc-file-err" class="mc-error" hidden></p>
   </section>
@@ -36,8 +38,11 @@ title: MoodClip photo uploader
   <section class="mc-step" id="mc-crop-step" hidden>
     <h2><span class="mc-num">2</span> Choose what the clip shows</h2>
     <p class="mc-hint">The clip's screen is a wide strip, so only part of most photos
-       fits. <b>Drag the box</b> to choose which part. Make it smaller with the corner
-       handle, the slider or the mouse wheel to zoom in.</p>
+       fits. Each photo is cropped automatically toward its most detailed part, usually
+       the people in it. <b>Check each one</b>: tap a photo below, then drag the box to
+       move it, or make it smaller (corner handle, slider or mouse wheel) to zoom in.</p>
+
+    <div id="mc-strip" class="mc-strip" aria-label="Your chosen photos"></div>
 
     <div class="mc-crop-layout">
       <div class="mc-stage-wrap">
@@ -58,7 +63,8 @@ title: MoodClip photo uploader
           <input id="mc-zoom" type="range" min="1" max="4" step="0.01" value="1"
                  aria-label="Zoom">
           <label for="mc-zoom"><i class="fa-solid fa-magnifying-glass-plus"></i></label>
-          <button id="mc-reset" type="button" class="mc-btn mc-btn-quiet">Reset</button>
+          <button id="mc-reset" type="button" class="mc-btn mc-btn-quiet"
+                  title="Redo the automatic crop">Auto-crop</button>
         </div>
       </div>
 

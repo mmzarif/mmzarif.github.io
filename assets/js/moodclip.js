@@ -13,6 +13,7 @@
   const el = {
     unsupported: $("mc-unsupported"), file: $("mc-file"), drop: $("mc-drop"),
     fileErr: $("mc-file-err"), cropStep: $("mc-crop-step"), stage: $("mc-stage"),
+    strip: $("mc-strip"),
     img: $("mc-img"), box: $("mc-box"), handle: $("mc-handle"), zoom: $("mc-zoom"),
     reset: $("mc-reset"), meter: $("mc-meter-fill"), coverage: $("mc-coverage-text"),
     preview: $("mc-preview"), previewSize: $("mc-preview-size"),
@@ -25,10 +26,15 @@
   // Screen size. The Feather's 240x135 until a connected clip says otherwise.
   let W = 240, H = 135;
 
-  // Crop state, in image pixels. cx/cy is the centre; zoom 1 = the largest box
-  // with the screen's shape that fits inside the photo.
-  const crop = { iw: 0, ih: 0, cx: 0, cy: 0, zoom: 1, maxZoom: 1 };
-  let image = null;
+  // The chosen photos. Each has its own crop, in the pixels of `src` (a copy
+  // downscaled to at most MAX_SRC px, which keeps a dozen phone photos light on
+  // memory and makes cropping and auto-crop fast). cx/cy is the crop's centre;
+  // zoom 1 = the largest box with the screen's shape that fits in the photo.
+  const MAX_ITEMS = 10, MAX_SRC = 1600;
+  const items = [];
+  let cur = null;                  // the item being edited
+  let crop = { iw: 1, ih: 1, cx: 0, cy: 0, zoom: 1, maxZoom: 1 };   // cur.crop
+  let image = null;                // cur.src
 
   const bt = { device: null, ctrl: null, data: null, status: null, waiters: [], busy: false };
 
@@ -39,7 +45,10 @@
     el.connect.disabled = true;
   }
 
-  el.file.addEventListener("change", () => el.file.files[0] && loadFile(el.file.files[0]));
+  el.file.addEventListener("change", () => {
+    addFiles([...el.file.files]);
+    el.file.value = "";            // so choosing the same photo again still fires
+  });
   ["dragenter", "dragover"].forEach((t) => el.drop.addEventListener(t, (e) => {
     e.preventDefault(); el.drop.classList.add("mc-drag");
   }));
@@ -47,64 +56,206 @@
     el.drop.classList.remove("mc-drag")));
   el.drop.addEventListener("drop", (e) => {
     e.preventDefault();
-    const f = e.dataTransfer.files[0];
-    if (f) loadFile(f);
+    addFiles([...e.dataTransfer.files]);
   });
 
-  function loadFile(f) {
+  async function addFiles(files) {
+    files = files.filter((f) => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
     el.fileErr.hidden = true;
-    const url = URL.createObjectURL(f);
-    const img = new Image();
-    img.onload = () => {
-      image = img;
-      el.img.src = url;
-      crop.iw = img.naturalWidth;
-      crop.ih = img.naturalHeight;
+    const room = MAX_ITEMS - items.length;
+    const errors = [];
+    if (files.length > room) {
+      errors.push(`Only ${MAX_ITEMS} photos at a time (the clip's limit), so ${files.length - room} ` +
+                  `${files.length - room === 1 ? "was" : "were"} left out.`);
+      files = files.slice(0, room);
+    }
+    let first = null;
+    for (const f of files) {
+      try {
+        const it = await loadItem(f);
+        items.push(it);
+        first = first || it;
+      } catch {
+        errors.push(/heic|heif/i.test(f.type + f.name)
+          ? `This browser can't open ${f.name} (HEIC). Export it as a JPEG first.`
+          : `Couldn't open ${f.name}. Try a JPEG or PNG.`);
+      }
+    }
+    if (errors.length) { el.fileErr.hidden = false; el.fileErr.textContent = errors.join(" "); }
+    if (first) {
       el.cropStep.hidden = false;
-      resetCrop();
-      updateSend();
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      el.fileErr.hidden = false;
-      el.fileErr.textContent = /heic|heif/i.test(f.type + f.name)
-        ? "This browser can't open HEIC photos. Export the photo as a JPEG first (on iPhone: Settings > Camera > Formats > Most Compatible)."
-        : "Couldn't open that file. Try a JPEG or PNG.";
-    };
-    img.src = url;
+      select(first);
+    }
+    renderStrip();
+    updateSend();
+  }
+
+  function loadItem(f) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(f);
+      const img = new Image();
+      img.onload = () => {
+        const k = Math.min(1, MAX_SRC / Math.max(img.naturalWidth, img.naturalHeight));
+        const src = document.createElement("canvas");
+        src.width = Math.round(img.naturalWidth * k);
+        src.height = Math.round(img.naturalHeight * k);
+        const g = src.getContext("2d");
+        g.imageSmoothingQuality = "high";
+        g.drawImage(img, 0, 0, src.width, src.height);
+        const it = { url, src, sent: false,
+                     crop: { iw: src.width, ih: src.height, cx: 0, cy: 0, zoom: 1, maxZoom: 1 } };
+        autoCrop(it);
+        resolve(it);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("decode")); };
+      img.src = url;
+    });
+  }
+
+  function select(it) {
+    cur = it;
+    crop = it.crop;
+    image = it.src;
+    el.img.src = it.url;
+    el.zoom.max = crop.maxZoom;
+    el.zoom.disabled = crop.maxZoom <= 1;
+    draw();
+    renderStrip();
+  }
+
+  function removeItem(it) {
+    const i = items.indexOf(it);
+    if (i < 0) return;
+    items.splice(i, 1);
+    URL.revokeObjectURL(it.url);
+    if (cur === it) {
+      if (items.length) select(items[Math.min(i, items.length - 1)]);
+      else { cur = null; image = null; el.cropStep.hidden = true; }
+    }
+    renderStrip();
+    updateSend();
+  }
+
+  // The chosen photos as a row of small crops. Tap one to edit it.
+  function renderStrip() {
+    el.strip.innerHTML = "";
+    el.strip.hidden = items.length < 2;
+    items.forEach((it, i) => {
+      const tile = document.createElement("div");
+      tile.className = "mc-chip" + (it === cur ? " mc-current" : "") + (it.sent ? " mc-sent" : "");
+      tile.innerHTML = `
+        <button type="button" class="mc-chip-pick" aria-label="Edit photo ${i + 1}">
+          <canvas width="${W}" height="${H}"></canvas>
+          ${it.sent ? '<span class="mc-chip-tick" title="Sent to the clip"><i class="fa-solid fa-check"></i></span>' : ""}
+        </button>
+        <button type="button" class="mc-chip-x" aria-label="Remove photo ${i + 1}"
+                title="Remove from this list"><i class="fa-solid fa-xmark"></i></button>`;
+      tile.querySelector(".mc-chip-pick").onclick = () => select(it);
+      tile.querySelector(".mc-chip-x").onclick = () => removeItem(it);
+      it.chip = tile.querySelector("canvas");
+      el.strip.appendChild(tile);
+      drawChip(it);
+    });
+  }
+
+  function drawChip(it) {
+    if (!it.chip) return;
+    it.chip.getContext("2d").putImageData(renderFrame(it).canvasData, 0, 0);
+  }
+
+  // ───────────────────────── auto-crop ─────────────────────────
+  //
+  // No browser on iPhone offers face detection, so this is a heuristic: score
+  // every pixel of a small copy for detail (edges), skin tones and colour, then
+  // slide the crop box along the photo's long side and keep the position with
+  // the highest total, with a gentle pull toward the middle. People's faces
+  // score high on both detail and skin, so they tend to win.
+  function autoCrop(it) {
+    const c = it.crop;
+    c.maxZoom = Math.max(1, Math.min(8, fullBox(c).w / W));
+    c.zoom = 1;
+    c.cx = c.iw / 2;
+    c.cy = c.ih / 2;
+
+    const f = fullBox(c);
+    const horizontal = f.w < c.iw - 1;       // free axis: x for wide photos, y for tall
+    if (!horizontal && f.h >= c.ih - 1) return;   // already the screen's shape
+
+    const k = 120 / Math.max(c.iw, c.ih);
+    const sw = Math.max(2, Math.round(c.iw * k)), sh = Math.max(2, Math.round(c.ih * k));
+    const small = document.createElement("canvas");
+    small.width = sw; small.height = sh;
+    const g = small.getContext("2d");
+    g.drawImage(it.src, 0, 0, sw, sh);
+    const p = g.getImageData(0, 0, sw, sh).data;
+
+    const lum = new Float32Array(sw * sh);
+    for (let i = 0; i < sw * sh; i++) lum[i] = 0.3 * p[i * 4] + 0.59 * p[i * 4 + 1] + 0.11 * p[i * 4 + 2];
+
+    // Score summed per column (wide photo) or per row (tall photo).
+    const line = new Float64Array(horizontal ? sw : sh);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const i = y * sw + x, r = p[i * 4], gg = p[i * 4 + 1], b = p[i * 4 + 2];
+        const edge = x + 1 < sw && y + 1 < sh
+          ? Math.abs(lum[i] - lum[i + 1]) + Math.abs(lum[i] - lum[i + sw]) : 0;
+        const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+        const skin = r > 95 && gg > 40 && b > 20 && r > gg && r > b &&
+                     mx - mn > 15 && Math.abs(r - gg) > 15 ? 1 : 0;
+        const sat = mx ? (mx - mn) / mx : 0;
+        line[horizontal ? x : y] += Math.min(1, edge / 48) + 1.6 * skin + 0.25 * sat;
+      }
+    }
+
+    const n = line.length;
+    const win = Math.max(1, Math.round((horizontal ? f.w : f.h) * k));
+    const span = n - win;
+    if (span <= 0) return;
+    const pre = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) pre[i + 1] = pre[i] + line[i];
+    let best = span / 2, bestScore = -Infinity;
+    for (let a = 0; a <= span; a++) {
+      const centred = 1 - 0.1 * Math.abs(a - span / 2) / (span / 2);
+      const score = (pre[a + win] - pre[a]) * centred;
+      if (score > bestScore) { bestScore = score; best = a; }
+    }
+    const centre = (best + win / 2) / k;
+    if (horizontal) c.cx = centre; else c.cy = centre;
   }
 
   // ───────────────────────── crop geometry ─────────────────────────
 
   // Largest box with the screen's aspect ratio that fits in the photo.
-  function fullBox() {
+  function fullBox(c = crop) {
     const a = W / H;
-    return crop.iw / crop.ih > a
-      ? { w: crop.ih * a, h: crop.ih }
-      : { w: crop.iw, h: crop.iw / a };
+    return c.iw / c.ih > a
+      ? { w: c.ih * a, h: c.ih }
+      : { w: c.iw, h: c.iw / a };
   }
 
-  function boxSize() {
-    const f = fullBox();
-    return { w: f.w / crop.zoom, h: f.h / crop.zoom };
+  function boxSize(c = crop) {
+    const f = fullBox(c);
+    return { w: f.w / c.zoom, h: f.h / c.zoom };
   }
 
-  function clampCrop() {
-    crop.zoom = Math.min(Math.max(crop.zoom, 1), crop.maxZoom);
-    const b = boxSize();
-    crop.cx = Math.min(Math.max(crop.cx, b.w / 2), crop.iw - b.w / 2);
-    crop.cy = Math.min(Math.max(crop.cy, b.h / 2), crop.ih - b.h / 2);
+  function clampCrop(c = crop) {
+    c.zoom = Math.min(Math.max(c.zoom, 1), c.maxZoom);
+    const b = boxSize(c);
+    c.cx = Math.min(Math.max(c.cx, b.w / 2), c.iw - b.w / 2);
+    c.cy = Math.min(Math.max(c.cy, b.h / 2), c.ih - b.h / 2);
   }
 
+  // "Auto-crop" button: redo the automatic crop for this photo.
   function resetCrop() {
-    // Zoom in until the box is ~1 screen pixel per photo pixel, but at most 8x.
-    crop.maxZoom = Math.max(1, Math.min(8, fullBox().w / W));
-    el.zoom.max = crop.maxZoom;
-    el.zoom.disabled = crop.maxZoom <= 1;
-    crop.zoom = 1;
-    crop.cx = crop.iw / 2;
-    crop.cy = crop.ih / 2;
-    draw();
+    if (!cur) return;
+    autoCrop(cur);
+    select(cur);
+  }
+
+  // The screen size changed (a different clip connected): recrop everything.
+  function recropAll() {
+    items.forEach((it) => { autoCrop(it); it.sent = false; });
+    if (cur) select(cur);
   }
 
   // Stage pixels per image pixel.
@@ -136,14 +287,16 @@
 
   // Draw the crop at the screen's exact resolution, then quantise to RGB565 so
   // the preview matches what the panel can show. Returns the RGB565 bytes.
-  function renderFrame() {
+  function renderFrame(it = cur) {
     const c = document.createElement("canvas");
     c.width = W; c.height = H;
     const g = c.getContext("2d");
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
-    const b = boxSize();
-    g.drawImage(image, crop.cx - b.w / 2, crop.cy - b.h / 2, b.w, b.h, 0, 0, W, H);
+    const cc = it.crop;
+    clampCrop(cc);
+    const b = boxSize(cc);
+    g.drawImage(it.src, cc.cx - b.w / 2, cc.cy - b.h / 2, b.w, b.h, 0, 0, W, H);
 
     const id = g.getImageData(0, 0, W, H), p = id.data;
     const out = new Uint8Array(W * H * 2);
@@ -169,7 +322,10 @@
       previewQueued = false;
       el.preview.width = W;
       el.preview.height = H;
-      el.preview.getContext("2d").putImageData(renderFrame().canvasData, 0, 0);
+      if (!cur) return;
+      const frame = renderFrame().canvasData;
+      el.preview.getContext("2d").putImageData(frame, 0, 0);
+      if (cur.chip) cur.chip.getContext("2d").putImageData(frame, 0, 0);
       el.previewSize.textContent = `${W} × ${H} pixels, shown enlarged`;
     });
   }
@@ -243,15 +399,34 @@
     el.msg.className = "mc-msg" + (kind ? ` mc-${kind}` : "");
   }
 
+  const pending = () => items.filter((it) => !it.sent);
+  const freeSlots = () => lib.max - used().length;
+
   function updateSend() {
-    const ready = bt.device && lib.authed && image && !bt.busy;
-    el.send.disabled = !ready || isFull();
-    el.sendNote.hidden = !(lib.authed && isFull());
-    el.sendNote.textContent = image
-      ? `The clip is full (${lib.max} photos). Delete one, or use “Replace” on a photo below.`
-      : `The clip is full (${lib.max} photos). Delete one to make room.`;
+    const todo = pending().length, free = freeSlots();
+    const n = Math.min(todo, free);
+    el.send.disabled = !(bt.device && lib.authed && !bt.busy && n > 0);
+    el.send.innerHTML = '<i class="fa-solid fa-paper-plane"></i> ' +
+      (todo > free && free > 0 ? `Add ${n} of ${todo} photos to clip`
+       : n > 1 ? `Add ${n} photos to clip` : "Add photo to clip");
+
+    let note = "";
+    if (lib.authed) {
+      if (!free) {
+        note = `The clip is full (${lib.max} photos). Delete some below` +
+               (cur ? ", or use “Replace” to swap one for the photo you're editing." : ".");
+      } else if (todo > free) {
+        note = `The clip has room for ${free} more, so ${todo - free} won't fit. ` +
+               "Delete some below to make room for them.";
+      } else if (items.length && !todo) {
+        note = "All your chosen photos are on the clip. Choose more above to add them.";
+      }
+    }
+    el.sendNote.hidden = !note;
+    el.sendNote.textContent = note;
+
     el.libGrid.querySelectorAll("button").forEach((b) => { b.disabled = bt.busy; });
-    el.libGrid.querySelectorAll(".mc-replace").forEach((b) => { b.hidden = !(image && isFull()); });
+    el.libGrid.querySelectorAll(".mc-replace").forEach((b) => { b.hidden = !(cur && !free); });
   }
 
   el.code.addEventListener("input", () => {
@@ -334,7 +509,7 @@
                            mask: 0, shown: -1, thumbs: new Map() });
       if (w > 0 && h > 0 && (w !== W || h !== H)) {
         W = w; H = h;
-        if (image) resetCrop();
+        recropAll();
       }
 
       await status.startNotifications();
@@ -383,8 +558,8 @@
       el.code.disabled = true;
       el.library.hidden = false;
       applyList(s);
-      say(image ? "Unlocked. Add your photo to the clip, or manage the photos below."
-                : "Unlocked. Choose a photo above to add it, or manage the photos below.", "ok");
+      say(items.length ? "Unlocked. Add your photos to the clip, or manage the ones below."
+                       : "Unlocked. Choose photos above to add them, or manage the ones below.", "ok");
     }).then(loadThumbs).catch((err) => say(err.message, "error"));
   }
 
@@ -492,43 +667,68 @@
     }).catch((err) => say(err.clip ? err.message : `Couldn't delete it: ${err.message}`, "error"));
   }
 
-  el.send.addEventListener("click", () => sendPhoto(0xff));
+  // Send one photo. slot 0xff = the clip picks the first free slot; otherwise
+  // that slot is replaced. `label` prefixes the progress text ("Photo 2 of 5: ").
+  async function upload(it, slot, label) {
+    const { bytes } = renderFrame(it);
+    let s = await command(["S".charCodeAt(0), ...codeBytes(), ...u32(bytes.length),
+                           ...u32(crc32(bytes)), slot], 5000);
+    if (s !== "ready") throw clipError(s);
+    for (let off = 0; off < bytes.length; off += CHUNK) {
+      const part = bytes.subarray(off, off + CHUNK);
+      const pkt = new Uint8Array(4 + part.length);
+      pkt.set(u32(off)); pkt.set(part, 4);
+      await bt.data.writeValueWithResponse(pkt);
+      const pct = Math.round((off + part.length) / bytes.length * 100);
+      el.progressFill.style.width = `${pct}%`;
+      say(`${label}sending… ${pct}%`);
+    }
+    say(`${label}saving on the clip…`);
+    s = await command(["C".charCodeAt(0)]);
+    if (s !== "ok") throw clipError(s);
+    it.sent = true;
+    if (slot !== 0xff) lib.thumbs.delete(slot);
+    await refreshList();
+    renderStrip();
+  }
 
-  // slot 0xff = the clip picks the first free slot; otherwise replace that one.
-  function sendPhoto(slot, replacing) {
-    if (!bt.device || !image) return;
-    if (replacing && !confirm(`Replace photo ${replacing} with your new photo?`)) return;
-    exclusive(async () => {
-      const { bytes } = renderFrame();
-      say("Starting…");
-      let s = await command(["S".charCodeAt(0), ...codeBytes(), ...u32(bytes.length),
-                             ...u32(crc32(bytes)), slot], 5000);
-      if (s !== "ready") throw clipError(s);
+  function withProgress(job) {
+    el.progress.hidden = false;
+    return exclusive(job).finally(() => {
+      el.progress.hidden = true;
+      el.progressFill.style.width = "0";
+      loadThumbs();
+    });
+  }
 
-      el.progress.hidden = false;
-      for (let off = 0; off < bytes.length; off += CHUNK) {
-        const part = bytes.subarray(off, off + CHUNK);
-        const pkt = new Uint8Array(4 + part.length);
-        pkt.set(u32(off)); pkt.set(part, 4);
-        await bt.data.writeValueWithResponse(pkt);
-        const pct = Math.round((off + part.length) / bytes.length * 100);
-        el.progressFill.style.width = `${pct}%`;
-        say(`Sending… ${pct}%`);
+  // Add every not-yet-sent photo that fits, one after another.
+  el.send.addEventListener("click", () => {
+    const batch = pending().slice(0, freeSlots());
+    if (!batch.length || !bt.device) return;
+    let done = 0;
+    withProgress(async () => {
+      for (const it of batch) {
+        const label = batch.length > 1 ? `Photo ${done + 1} of ${batch.length}: ` : "";
+        await upload(it, 0xff, label);
+        done++;
       }
+      say(batch.length > 1 ? `Done! All ${batch.length} photos are on the clip.`
+                           : "Done! Your photo is on the clip.", "ok");
+    }).catch((err) => {
+      const why = err.clip ? err.message : `Sending failed: ${err.message}`;
+      say(done ? `${done} of ${batch.length} sent, then: ${why}` : why, "error");
+    });
+  });
 
-      say("Saving on the clip…");
-      s = await command(["C".charCodeAt(0)]);
-      if (s !== "ok") throw clipError(s);
-      if (slot !== 0xff) lib.thumbs.delete(slot);
-      await refreshList();
-      say(replacing ? `Done! Photo ${replacing} replaced, and it's on screen now.`
-                    : "Done! Your photo is on the clip.", "ok");
-    }).catch((err) => say(err.clip ? err.message : `Sending failed: ${err.message}`, "error"))
-      .finally(() => {
-        el.progress.hidden = true;
-        el.progressFill.style.width = "0";
-        loadThumbs();
-      });
+  // When the clip is full: swap a stored photo for the one being edited.
+  function sendPhoto(slot, replacing) {
+    if (!bt.device || !cur) return;
+    if (!confirm(`Replace photo ${replacing} on the clip with the photo you're editing?`)) return;
+    const it = cur;
+    withProgress(async () => {
+      await upload(it, slot, "");
+      say(`Done! Photo ${replacing} replaced, and it's on screen now.`, "ok");
+    }).catch((err) => say(err.clip ? err.message : `Sending failed: ${err.message}`, "error"));
   }
 
   // Standard CRC-32 (zlib / IEEE), matching the firmware.
