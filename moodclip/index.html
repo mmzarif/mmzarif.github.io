@@ -1,0 +1,114 @@
+---
+layout: wrapper
+permalink: /moodclip/
+title: MoodClip photo uploader
+---
+
+<link rel="stylesheet" href="/css/moodclip.css">
+
+<div class="mc">
+  <header class="mc-head">
+    <h1>MoodClip photo uploader</h1>
+    <p>Put a photo on the MoodClip hair clip over Bluetooth. Pick a photo, choose the
+       part you want, then send it to the clip.</p>
+  </header>
+
+  <div id="mc-unsupported" class="mc-note mc-warn" hidden>
+    <strong>This browser can't talk to Bluetooth devices.</strong>
+    You can still crop and preview a photo here. To send it, open this page in
+    <b>Chrome</b> or <b>Edge</b> on a Mac, Windows PC, Android phone or Chromebook.
+    On an iPhone or iPad, use the free <b>Bluefy</b> browser app; Safari and Chrome on
+    iOS don't support Web Bluetooth.
+  </div>
+
+  <!-- 1. photo -->
+  <section class="mc-step">
+    <h2><span class="mc-num">1</span> Choose a photo</h2>
+    <label id="mc-drop" class="mc-drop">
+      <input id="mc-file" type="file" accept="image/*">
+      <i class="fa-regular fa-image"></i>
+      <span>Click to choose a photo, or drop one here</span>
+    </label>
+    <p id="mc-file-err" class="mc-error" hidden></p>
+  </section>
+
+  <!-- 2. crop -->
+  <section class="mc-step" id="mc-crop-step" hidden>
+    <h2><span class="mc-num">2</span> Choose what the clip shows</h2>
+    <p class="mc-hint">The clip's screen is a wide strip, so only part of most photos
+       fits. <b>Drag the box</b> to choose which part. Make it smaller with the corner
+       handle, the slider or the mouse wheel to zoom in.</p>
+
+    <div class="mc-crop-layout">
+      <div class="mc-stage-wrap">
+        <div id="mc-stage" class="mc-stage">
+          <img id="mc-img" alt="Your photo" draggable="false">
+          <div id="mc-box" class="mc-box" tabindex="0"
+               aria-label="Visible area. Use arrow keys to move.">
+            <div class="mc-grid"></div>
+            <div id="mc-handle" class="mc-handle" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="mc-coverage">
+          <div class="mc-meter"><div id="mc-meter-fill"></div></div>
+          <p id="mc-coverage-text"></p>
+        </div>
+        <div class="mc-controls">
+          <label for="mc-zoom"><i class="fa-solid fa-magnifying-glass-minus"></i></label>
+          <input id="mc-zoom" type="range" min="1" max="4" step="0.01" value="1"
+                 aria-label="Zoom">
+          <label for="mc-zoom"><i class="fa-solid fa-magnifying-glass-plus"></i></label>
+          <button id="mc-reset" type="button" class="mc-btn mc-btn-quiet">Reset</button>
+        </div>
+      </div>
+
+      <div class="mc-preview-wrap">
+        <p class="mc-label">What the clip will show</p>
+        <div class="mc-bezel"><canvas id="mc-preview"></canvas></div>
+        <p class="mc-small" id="mc-preview-size"></p>
+        <p class="mc-small">Shown with the clip's own colour depth (16-bit), so
+           smooth gradients may look slightly banded, like on the real screen.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. send -->
+  <section class="mc-step">
+    <h2><span class="mc-num">3</span> Send it to the clip</h2>
+    <p class="mc-hint">Turn the clip on and keep it nearby. When you connect, the clip
+       shows a 4-digit code on its screen. Type it in below.</p>
+
+    <div class="mc-send">
+      <button id="mc-connect" type="button" class="mc-btn">
+        <i class="fa-brands fa-bluetooth-b"></i> Connect to clip
+      </button>
+      <span id="mc-conn-state" class="mc-small">Not connected</span>
+    </div>
+
+    <div id="mc-code-row" class="mc-send" hidden>
+      <label for="mc-code">Code on the clip</label>
+      <input id="mc-code" type="text" inputmode="numeric" pattern="[0-9]*"
+             maxlength="4" autocomplete="off" placeholder="0000">
+      <button id="mc-send" type="button" class="mc-btn" disabled>
+        <i class="fa-solid fa-paper-plane"></i> Send photo
+      </button>
+      <button id="mc-remove" type="button" class="mc-btn mc-btn-quiet">
+        Remove photo from clip
+      </button>
+    </div>
+
+    <div id="mc-progress" class="mc-progress" hidden>
+      <div id="mc-progress-fill"></div>
+    </div>
+    <p id="mc-msg" class="mc-msg" role="status" aria-live="polite"></p>
+  </section>
+
+  <details class="mc-help">
+    <summary>Using the photo on the clip</summary>
+    <p>A new photo appears right away and is saved on the clip, so it comes back
+       after a restart or sleep. The photo is the last stop when you change themes:
+       press <b>D1</b> to move between the moods and the photo.</p>
+  </details>
+</div>
+
+<script src="/assets/js/moodclip.js"></script>

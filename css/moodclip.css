@@ -1,0 +1,110 @@
+/* MoodClip photo uploader (/moodclip/). Uses the site's theme variables. */
+
+.mc [hidden] { display: none !important; }
+.mc { max-width: 1000px; margin: 30px auto 60px; color: var(--text-color); }
+.mc p { font-size: 15px; }
+.mc h1 { margin-bottom: 6px; }
+.mc h2 { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 20px; }
+.mc-head { margin-bottom: 20px; }
+
+.mc-num {
+  display: inline-grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 50%; background: var(--highlight-color); color: #fff;
+  font-size: 15px; font-weight: 600;
+}
+
+.mc-step {
+  background: #fff; border: 1px solid var(--border-color); border-radius: 12px;
+  padding: 20px 22px; margin-bottom: 18px;
+}
+.mc-hint { opacity: .85; }
+.mc-small { font-size: 13px !important; opacity: .75; margin-bottom: 4px; }
+.mc-label { font-weight: 600; margin-bottom: 8px; }
+
+.mc-note { border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; font-size: 15px; line-height: 1.5; }
+.mc-warn { background: #fff7e0; border: 1px solid #f0d58a; }
+
+/* drop zone */
+.mc-drop {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 28px; border: 2px dashed var(--border-color); border-radius: 12px;
+  background: var(--light-background-color); cursor: pointer; text-align: center;
+  transition: border-color .15s, background .15s;
+}
+.mc-drop:hover, .mc-drop.mc-drag { border-color: var(--link-color); }
+.mc-drop i { font-size: 30px; color: var(--link-color); }
+.mc-drop input { display: none; }
+
+/* crop */
+.mc-crop-layout { display: grid; grid-template-columns: 1.4fr 1fr; gap: 24px; align-items: start; }
+@media (max-width: 760px) { .mc-crop-layout { grid-template-columns: 1fr; } }
+
+.mc-stage {
+  position: relative; width: 100%; overflow: hidden; border-radius: 8px;
+  background: #222; touch-action: none; user-select: none;
+}
+.mc-stage img { display: block; width: 100%; height: 100%; pointer-events: none; }
+
+.mc-box {
+  position: absolute; cursor: move; outline: 2px solid #fff;
+  /* everything outside the box is dimmed: that's what gets cut off */
+  box-shadow: 0 0 0 9999px rgba(10, 12, 16, .62);
+}
+.mc-box:focus-visible { outline: 3px solid var(--link-color); }
+.mc-grid {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(to right, transparent calc(33.33% - .5px), rgba(255,255,255,.35) 0, rgba(255,255,255,.35) calc(33.33% + .5px), transparent 0, transparent calc(66.66% - .5px), rgba(255,255,255,.35) 0, rgba(255,255,255,.35) calc(66.66% + .5px), transparent 0),
+    linear-gradient(to bottom, transparent calc(33.33% - .5px), rgba(255,255,255,.35) 0, rgba(255,255,255,.35) calc(33.33% + .5px), transparent 0, transparent calc(66.66% - .5px), rgba(255,255,255,.35) 0, rgba(255,255,255,.35) calc(66.66% + .5px), transparent 0);
+}
+.mc-handle {
+  position: absolute; right: -9px; bottom: -9px; width: 18px; height: 18px;
+  background: #fff; border: 2px solid var(--highlight-color); border-radius: 50%;
+  cursor: nwse-resize; touch-action: none;
+}
+
+.mc-coverage { margin-top: 12px; }
+.mc-coverage p { margin: 6px 0 0; }
+.mc-meter { height: 8px; border-radius: 4px; background: var(--border-color); overflow: hidden; }
+#mc-meter-fill { height: 100%; width: 0; background: var(--highlight-color); transition: width .1s; }
+
+.mc-controls { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.mc-controls input[type=range] { flex: 1; accent-color: var(--highlight-color); }
+.mc-controls label { color: var(--text-color); opacity: .7; }
+
+/* preview: the clip's screen in a dark bezel, pixels enlarged crisply */
+.mc-bezel {
+  background: #111; padding: 14px; border-radius: 14px;
+  box-shadow: inset 0 0 0 2px #333; margin-bottom: 8px;
+}
+.mc-bezel canvas { display: block; width: 100%; image-rendering: pixelated; border-radius: 2px; }
+
+/* send */
+.mc-send { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.mc-send label { font-weight: 600; }
+#mc-code {
+  width: 5.2em; padding: 8px 10px; font-size: 20px; letter-spacing: .15em;
+  text-align: center; font-family: ui-monospace, Menlo, monospace;
+  border: 1px solid var(--border-color); border-radius: 8px;
+}
+#mc-code:focus { outline: 2px solid var(--link-color); }
+
+.mc-btn {
+  font: inherit; font-weight: 600; font-size: 15px; padding: 9px 18px;
+  border-radius: 8px; border: 1px solid var(--highlight-color);
+  background: var(--highlight-color); color: #fff; cursor: pointer;
+}
+.mc-btn:hover:not(:disabled) { filter: brightness(1.08); }
+.mc-btn:disabled { opacity: .45; cursor: not-allowed; }
+.mc-btn-quiet { background: transparent; color: var(--highlight-color); }
+
+.mc-progress { height: 10px; border-radius: 5px; background: var(--border-color); overflow: hidden; margin-top: 16px; }
+#mc-progress-fill { height: 100%; width: 0; background: var(--highlight-color); transition: width .1s; }
+
+.mc-msg { margin-top: 12px; min-height: 1.4em; font-weight: 600; }
+.mc-ok { color: #1f8a4c; }
+.mc-error { color: #c0392b; }
+.mc-msg.mc-warn { background: none; border: 0; color: #a46b00; }
+
+.mc-help { margin-top: 8px; font-size: 15px; }
+.mc-help summary { cursor: pointer; font-weight: 600; margin-bottom: 6px; }
