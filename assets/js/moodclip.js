@@ -90,7 +90,9 @@
     updateSend();
   }
 
-  function loadItem(f) {
+  // `f` is a File or Blob. `savedCrop` restores a crop from a saved original
+  // instead of auto-cropping.
+  function loadItem(f, savedCrop) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(f);
       const img = new Image();
@@ -104,7 +106,11 @@
         g.drawImage(img, 0, 0, src.width, src.height);
         const it = { url, src, slot: null, sentSig: null,
                      crop: { iw: src.width, ih: src.height, cx: 0, cy: 0, zoom: 1, maxZoom: 1 } };
-        autoCrop(it);
+        if (savedCrop && savedCrop.iw === src.width && savedCrop.ih === src.height) {
+          Object.assign(it.crop, savedCrop);
+        } else {
+          autoCrop(it);
+        }
         resolve(it);
       };
       img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("decode")); };
@@ -394,7 +400,9 @@
 
   // Photos stored on the clip. `mask` bit n = slot n is used; `shown` is the
   // slot on screen (-1 = a mood is showing). Thumbnails are cached per slot.
-  const lib = { authed: false, max: 1, tw: 0, th: 0, mask: 0, shown: -1, thumbs: new Map() };
+  // `recs` maps a slot to its saved original (see "saved originals" below).
+  const lib = { authed: false, max: 1, tw: 0, th: 0, mask: 0, shown: -1, thumbs: new Map(),
+                recs: new Map() };
   const used = () => [...Array(lib.max).keys()].filter((i) => (lib.mask >> i) & 1);
   const isFull = () => used().length >= lib.max;
 
@@ -531,7 +539,7 @@
       const f = new TextDecoder().decode(await info.readValue()).split(",");
       const w = +f[0], h = +f[1];
       Object.assign(lib, { authed: false, max: +f[3] || 1, tw: +f[4] || 0, th: +f[5] || 0,
-                           mask: 0, shown: -1, thumbs: new Map() });
+                           mask: 0, shown: -1, thumbs: new Map(), recs: new Map() });
       if (w > 0 && h > 0 && (w !== W || h !== H)) {
         W = w; H = h;
         recropAll();
@@ -598,6 +606,7 @@
     const shown = parseInt(m[2], 16);
     lib.shown = shown === 0xff ? -1 : shown;
     for (const k of lib.thumbs.keys()) if (!((lib.mask >> k) & 1)) lib.thumbs.delete(k);
+    for (const k of lib.recs.keys()) if (!((lib.mask >> k) & 1)) lib.recs.delete(k);
     renderLibrary();
   }
 
@@ -619,6 +628,7 @@
         }
         lib.thumbs.set(slot, buf);
         drawThumb(slot);
+        matchOriginal(slot, buf);
       }
     }).catch((err) => say(`Couldn't load the photo list: ${err.message}`, "error"));
   }
@@ -640,6 +650,8 @@
         <div class="mc-tile-row">
           <span class="mc-small">Photo ${i + 1}</span>
           <span class="mc-tile-btns">
+            <button type="button" class="mc-icon mc-recrop" title="Re-crop this photo"
+                    aria-label="Re-crop photo ${i + 1}" hidden><i class="fa-solid fa-crop-simple"></i></button>
             <button type="button" class="mc-icon mc-view" title="Show on the clip"
                     aria-label="Show photo ${i + 1} on the clip"><i class="fa-solid fa-eye"></i></button>
             <button type="button" class="mc-icon mc-del" title="Delete from the clip"
@@ -647,6 +659,8 @@
           </span>
         </div>
         <button type="button" class="mc-btn mc-btn-quiet mc-replace" hidden>Replace with the photo you're editing</button>`;
+      tile.querySelector(".mc-recrop").onclick = () => recropSlot(slot);
+      tile.querySelector(".mc-recrop").hidden = !lib.recs.has(slot);
       tile.querySelector(".mc-view").onclick = () => viewSlot(slot);
       tile.querySelector(".mc-del").onclick = () => deleteSlot(slot, i + 1);
       tile.querySelector(".mc-replace").onclick = () => sendPhoto(slot, i + 1);
@@ -686,6 +700,9 @@
     exclusive(async () => {
       const s = await command(["X".charCodeAt(0), ...codeBytes(), slot]);
       if (s !== "ok") throw clipError(s);
+      const rec = lib.recs.get(slot);
+      if (rec) forgetOriginal(rec.key);
+      items.forEach((o) => { if (o.slot === slot) { o.slot = null; o.sentSig = null; } });
       lib.thumbs.delete(slot);
       await refreshList();
       say(`Photo ${n} deleted.`, "ok");
@@ -720,6 +737,7 @@
     it.slot = slot;
     it.sentSig = signature;
     lib.thumbs.delete(slot);
+    await rememberOriginal(it, slot, bytes);
     await refreshList();
     renderStrip();
   }
@@ -762,6 +780,146 @@
       await upload(it, slot, "");
       say(`Done! Photo ${replacing} replaced, and it's on screen now.`, "ok");
     }).catch((err) => say(err.clip ? err.message : `Sending failed: ${err.message}`, "error"));
+  }
+
+  // ───────────────────────── saved originals ─────────────────────────
+  //
+  // The clip keeps only the cropped frame, so to re-crop a photo in a later
+  // visit the page keeps each sent photo's original (the downscaled `src`) and
+  // its crop in this browser's IndexedDB. A record is keyed by the CRC of the
+  // thumbnail the clip will report for that frame, computed here the same way
+  // the firmware does. On the next connect, every thumbnail the clip sends is
+  // looked up: a match means that slot still holds exactly the frame we sent,
+  // even if the photos were shuffled or other phones changed other slots. A
+  // slot that another phone overwrote simply finds no match.
+  const DB_NAME = "moodclip", STORE = "originals", MAX_RECORDS = 40;
+  let dbPromise = null;
+  function db() {
+    if (!window.indexedDB) return Promise.reject(new Error("no IndexedDB"));
+    dbPromise = dbPromise || new Promise((resolve, reject) => {
+      const rq = indexedDB.open(DB_NAME, 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore(STORE, { keyPath: "key" });
+      rq.onsuccess = () => resolve(rq.result);
+      rq.onerror = () => reject(rq.error);
+    });
+    return dbPromise;
+  }
+  async function dbDo(mode, fn) {
+    const d = await db();
+    return new Promise((resolve, reject) => {
+      const tx = d.transaction(STORE, mode);
+      const rq = fn(tx.objectStore(STORE));
+      tx.oncomplete = () => resolve(rq && rq.result);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+  }
+  const recKey = (thumbCrc) => `${W}x${H}:${thumbCrc.toString(16)}`;
+
+  // The firmware's buildThumb(): average each DIV x DIV block of the RGB565
+  // frame per channel, with integer division.
+  function thumbOf(bytes) {
+    const tw = lib.tw, th = lib.th;
+    if (!tw || !th) return null;
+    const div = Math.floor(W / tw);
+    const out = new Uint8Array(tw * th * 2), n = div * div;
+    for (let ty = 0; ty < th; ty++) {
+      for (let tx = 0; tx < tw; tx++) {
+        let r = 0, g = 0, b = 0;
+        for (let dy = 0; dy < div; dy++) {
+          for (let dx = 0; dx < div; dx++) {
+            const o = ((ty * div + dy) * W + tx * div + dx) * 2;
+            const c = bytes[o] | (bytes[o + 1] << 8);
+            r += c >> 11; g += (c >> 5) & 0x3f; b += c & 0x1f;
+          }
+        }
+        const c = (Math.floor(r / n) << 11) | (Math.floor(g / n) << 5) | Math.floor(b / n);
+        out[(ty * tw + tx) * 2] = c & 0xff;
+        out[(ty * tw + tx) * 2 + 1] = c >> 8;
+      }
+    }
+    return out;
+  }
+
+  const srcBlob = (it) => it.srcBlob || new Promise((resolve) =>
+    it.src.toBlob((b) => resolve(it.srcBlob = b), "image/jpeg", 0.92));
+
+  // After a successful upload. Failures here only cost the re-crop feature,
+  // never the upload, so they're swallowed.
+  async function rememberOriginal(it, slot, bytes) {
+    try {
+      const thumb = thumbOf(bytes);
+      if (!thumb) return;
+      const key = recKey(crc32(thumb));
+      const rec = { key, blob: await srcBlob(it), crop: { ...it.crop }, w: W, h: H,
+                    used: Date.now() };
+      // The old crop of this photo, and whatever photo this slot held, are gone.
+      const prev = lib.recs.get(slot);
+      if (prev && prev.key !== key) await forgetOriginal(prev.key);
+      if (it.recKey && it.recKey !== key) await forgetOriginal(it.recKey);
+      await dbDo("readwrite", (st) => st.put(rec));
+      it.recKey = key;
+      lib.recs.set(slot, rec);
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+      prune();
+    } catch (err) {
+      console.warn("MoodClip: couldn't save the original for re-cropping", err);
+    }
+  }
+
+  function forgetOriginal(key) {
+    return dbDo("readwrite", (st) => st.delete(key)).catch(() => {});
+  }
+
+  // Keep the newest MAX_RECORDS; photos deleted from other phones leave
+  // records nothing will ever match again.
+  async function prune() {
+    const all = await dbDo("readonly", (st) => st.getAll());
+    if (all.length <= MAX_RECORDS) return;
+    all.sort((a, b) => b.used - a.used);
+    for (const r of all.slice(MAX_RECORDS)) await forgetOriginal(r.key);
+  }
+
+  async function matchOriginal(slot, thumb) {
+    try {
+      const key = recKey(crc32(thumb));
+      const rec = await dbDo("readonly", (st) => st.get(key));
+      if (!rec || !((lib.mask >> slot) & 1)) return;
+      lib.recs.set(slot, rec);
+      rec.used = Date.now();
+      dbDo("readwrite", (st) => st.put(rec)).catch(() => {});
+      const btn = el.libGrid.querySelector(`.mc-tile[data-slot="${slot}"] .mc-recrop`);
+      if (btn) btn.hidden = false;
+    } catch { /* no IndexedDB (private mode): just no re-crop buttons */ }
+  }
+
+  // Re-crop button on a stored photo: bring its original back into the editor.
+  // It counts as sent until the crop changes; then the send button updates
+  // that same slot.
+  async function recropSlot(slot) {
+    const rec = lib.recs.get(slot);
+    if (!rec) return;
+    let it = items.find((o) => o.recKey === rec.key);
+    if (!it) {
+      if (items.length >= MAX_ITEMS) {
+        say(`You're editing ${MAX_ITEMS} photos already. Remove one from the list above first.`, "error");
+        return;
+      }
+      try {
+        it = await loadItem(rec.blob, rec.crop);
+      } catch {
+        say("Couldn't open the saved original of that photo.", "error");
+        return;
+      }
+      it.recKey = rec.key;
+      it.srcBlob = rec.blob;
+      items.push(it);
+    }
+    it.slot = slot;
+    it.sentSig = sig(it);
+    el.cropStep.hidden = false;
+    select(it);
+    el.cropStep.scrollIntoView({ behavior: "smooth", block: "start" });
+    say("Move or zoom the box, then press “Update photo on clip”.", "ok");
   }
 
   // Standard CRC-32 (zlib / IEEE), matching the firmware.
