@@ -102,7 +102,7 @@
         const g = src.getContext("2d");
         g.imageSmoothingQuality = "high";
         g.drawImage(img, 0, 0, src.width, src.height);
-        const it = { url, src, sent: false,
+        const it = { url, src, slot: null, sentSig: null,
                      crop: { iw: src.width, ih: src.height, cx: 0, cy: 0, zoom: 1, maxZoom: 1 } };
         autoCrop(it);
         resolve(it);
@@ -142,11 +142,11 @@
     el.strip.hidden = items.length < 2;
     items.forEach((it, i) => {
       const tile = document.createElement("div");
-      tile.className = "mc-chip" + (it === cur ? " mc-current" : "") + (it.sent ? " mc-sent" : "");
+      tile.className = "mc-chip" + (it === cur ? " mc-current" : "") + (isSent(it) ? " mc-sent" : "");
       tile.innerHTML = `
         <button type="button" class="mc-chip-pick" aria-label="Edit photo ${i + 1}">
           <canvas width="${W}" height="${H}"></canvas>
-          ${it.sent ? '<span class="mc-chip-tick" title="Sent to the clip"><i class="fa-solid fa-check"></i></span>' : ""}
+          <span class="mc-chip-tick" title="On the clip"><i class="fa-solid fa-check"></i></span>
         </button>
         <button type="button" class="mc-chip-x" aria-label="Remove photo ${i + 1}"
                 title="Remove from this list"><i class="fa-solid fa-xmark"></i></button>`;
@@ -254,7 +254,7 @@
 
   // The screen size changed (a different clip connected): recrop everything.
   function recropAll() {
-    items.forEach((it) => { autoCrop(it); it.sent = false; });
+    items.forEach((it) => autoCrop(it));      // the screen size is part of the signature
     if (cur) select(cur);
   }
 
@@ -325,7 +325,11 @@
       if (!cur) return;
       const frame = renderFrame().canvasData;
       el.preview.getContext("2d").putImageData(frame, 0, 0);
-      if (cur.chip) cur.chip.getContext("2d").putImageData(frame, 0, 0);
+      if (cur.chip) {
+        cur.chip.getContext("2d").putImageData(frame, 0, 0);
+        cur.chip.closest(".mc-chip").classList.toggle("mc-sent", isSent(cur));
+      }
+      updateSend();
       el.previewSize.textContent = `${W} × ${H} pixels, shown enlarged`;
     });
   }
@@ -399,26 +403,45 @@
     el.msg.className = "mc-msg" + (kind ? ` mc-${kind}` : "");
   }
 
-  const pending = () => items.filter((it) => !it.sent);
+  // A photo counts as on the clip if its slot still holds it and its crop
+  // hasn't changed since. Re-cropping a sent photo makes it pending again, and
+  // sending it then updates that same slot instead of using a new one.
+  const sig = (it) => `${W}x${H}:${it.crop.cx.toFixed(1)},${it.crop.cy.toFixed(1)},${it.crop.zoom.toFixed(3)}`;
+  const onClip = (it) => it.slot !== null && ((lib.mask >> it.slot) & 1) === 1;
+  const isSent = (it) => onClip(it) && it.sentSig === sig(it);
+  const pending = () => items.filter((it) => !isSent(it));
   const freeSlots = () => lib.max - used().length;
 
+  // What one press of the send button will do.
+  function plan() {
+    const todo = pending();
+    const updates = todo.filter(onClip), adds = todo.filter((it) => !onClip(it));
+    const fit = adds.slice(0, freeSlots());
+    return { updates, adds, fit, batch: [...updates, ...fit] };
+  }
+
   function updateSend() {
-    const todo = pending().length, free = freeSlots();
-    const n = Math.min(todo, free);
+    const { updates, adds, fit, batch } = plan();
+    const free = freeSlots(), n = batch.length;
     el.send.disabled = !(bt.device && lib.authed && !bt.busy && n > 0);
-    el.send.innerHTML = '<i class="fa-solid fa-paper-plane"></i> ' +
-      (todo > free && free > 0 ? `Add ${n} of ${todo} photos to clip`
-       : n > 1 ? `Add ${n} photos to clip` : "Add photo to clip");
+    const what = updates.length && !adds.length
+      ? (n > 1 ? `Update ${n} photos on clip` : "Update photo on clip")
+      : updates.length
+        ? `Send ${n} photos to clip`
+        : (adds.length > fit.length && fit.length ? `Add ${n} of ${adds.length} photos to clip`
+           : n > 1 ? `Add ${n} photos to clip` : "Add photo to clip");
+    el.send.innerHTML = '<i class="fa-solid fa-paper-plane"></i> ' + what;
+    const todo = adds.length;
 
     let note = "";
     if (lib.authed) {
-      if (!free) {
+      if (!free && adds.length) {
         note = `The clip is full (${lib.max} photos). Delete some below` +
                (cur ? ", or use “Replace” to swap one for the photo you're editing." : ".");
       } else if (todo > free) {
         note = `The clip has room for ${free} more, so ${todo - free} won't fit. ` +
                "Delete some below to make room for them.";
-      } else if (items.length && !todo) {
+      } else if (items.length && !n) {
         note = "All your chosen photos are on the clip. Choose more above to add them.";
       }
     }
@@ -426,7 +449,9 @@
     el.sendNote.textContent = note;
 
     el.libGrid.querySelectorAll("button").forEach((b) => { b.disabled = bt.busy; });
-    el.libGrid.querySelectorAll(".mc-replace").forEach((b) => { b.hidden = !(cur && !free); });
+    // Replace is always offered while a photo is being edited: it's also how
+    // you re-crop a photo that was sent before the page was reloaded.
+    el.libGrid.querySelectorAll(".mc-replace").forEach((b) => { b.hidden = !cur; });
   }
 
   el.code.addEventListener("input", () => {
@@ -621,7 +646,7 @@
                     aria-label="Delete photo ${i + 1}"><i class="fa-solid fa-trash"></i></button>
           </span>
         </div>
-        <button type="button" class="mc-btn mc-btn-quiet mc-replace" hidden>Replace with new photo</button>`;
+        <button type="button" class="mc-btn mc-btn-quiet mc-replace" hidden>Replace with the photo you're editing</button>`;
       tile.querySelector(".mc-view").onclick = () => viewSlot(slot);
       tile.querySelector(".mc-del").onclick = () => deleteSlot(slot, i + 1);
       tile.querySelector(".mc-replace").onclick = () => sendPhoto(slot, i + 1);
@@ -670,6 +695,10 @@
   // Send one photo. slot 0xff = the clip picks the first free slot; otherwise
   // that slot is replaced. `label` prefixes the progress text ("Photo 2 of 5: ").
   async function upload(it, slot, label) {
+    // Choose the slot ourselves (the clip would pick the same first free one),
+    // so the page knows where each photo lives for later updates.
+    if (slot === 0xff) slot = [...Array(lib.max).keys()].find((i) => !((lib.mask >> i) & 1)) ?? 0xff;
+    const signature = sig(it);
     const { bytes } = renderFrame(it);
     let s = await command(["S".charCodeAt(0), ...codeBytes(), ...u32(bytes.length),
                            ...u32(crc32(bytes)), slot], 5000);
@@ -686,8 +715,11 @@
     say(`${label}saving on the clip…`);
     s = await command(["C".charCodeAt(0)]);
     if (s !== "ok") throw clipError(s);
-    it.sent = true;
-    if (slot !== 0xff) lib.thumbs.delete(slot);
+    // Whatever was in this slot before is gone from the clip now.
+    items.forEach((o) => { if (o !== it && o.slot === slot) { o.slot = null; o.sentSig = null; } });
+    it.slot = slot;
+    it.sentSig = signature;
+    lib.thumbs.delete(slot);
     await refreshList();
     renderStrip();
   }
@@ -703,24 +735,25 @@
 
   // Add every not-yet-sent photo that fits, one after another.
   el.send.addEventListener("click", () => {
-    const batch = pending().slice(0, freeSlots());
+    const { batch } = plan();
     if (!batch.length || !bt.device) return;
     let done = 0;
     withProgress(async () => {
       for (const it of batch) {
         const label = batch.length > 1 ? `Photo ${done + 1} of ${batch.length}: ` : "";
-        await upload(it, 0xff, label);
+        await upload(it, onClip(it) ? it.slot : 0xff, label);
         done++;
       }
       say(batch.length > 1 ? `Done! All ${batch.length} photos are on the clip.`
-                           : "Done! Your photo is on the clip.", "ok");
+                           : "Done! It's on the clip.", "ok");
     }).catch((err) => {
       const why = err.clip ? err.message : `Sending failed: ${err.message}`;
       say(done ? `${done} of ${batch.length} sent, then: ${why}` : why, "error");
     });
   });
 
-  // When the clip is full: swap a stored photo for the one being edited.
+  // Swap a stored photo for the one being edited (also how you re-crop a photo
+  // sent in an earlier visit: choose it again, crop it, replace the old one).
   function sendPhoto(slot, replacing) {
     if (!bt.device || !cur) return;
     if (!confirm(`Replace photo ${replacing} on the clip with the photo you're editing?`)) return;

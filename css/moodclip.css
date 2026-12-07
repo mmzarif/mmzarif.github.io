@@ -152,8 +152,9 @@
 .mc-chip.mc-sent .mc-chip-pick canvas { opacity: .55; }
 .mc-chip-tick {
   position: absolute; left: 6px; bottom: 6px; width: 20px; height: 20px; border-radius: 50%;
-  display: grid; place-items: center; background: #1f8a4c; color: #fff; font-size: 11px;
+  display: none; place-items: center; background: #1f8a4c; color: #fff; font-size: 11px;
 }
+.mc-chip.mc-sent .mc-chip-tick { display: grid; }
 .mc-chip-x {
   position: absolute; right: -6px; top: -6px; width: 22px; height: 22px; border-radius: 50%;
   border: 0; background: #444; color: #fff; font-size: 11px; cursor: pointer;
