@@ -90,24 +90,31 @@ title: MoodClip photo uploader
       <input id="mc-code" type="text" inputmode="numeric" pattern="[0-9]*"
              maxlength="4" autocomplete="off" placeholder="0000">
       <button id="mc-send" type="button" class="mc-btn" disabled>
-        <i class="fa-solid fa-paper-plane"></i> Send photo
-      </button>
-      <button id="mc-remove" type="button" class="mc-btn mc-btn-quiet">
-        Remove photo from clip
+        <i class="fa-solid fa-paper-plane"></i> Add photo to clip
       </button>
     </div>
+    <p id="mc-send-note" class="mc-small" hidden></p>
 
     <div id="mc-progress" class="mc-progress" hidden>
       <div id="mc-progress-fill"></div>
     </div>
     <p id="mc-msg" class="mc-msg" role="status" aria-live="polite"></p>
+
+    <div id="mc-library" class="mc-library" hidden>
+      <p class="mc-label">Photos on the clip <span id="mc-lib-count" class="mc-small"></span></p>
+      <div id="mc-lib-grid" class="mc-lib"></div>
+    </div>
   </section>
 
   <details class="mc-help">
-    <summary>Using the photo on the clip</summary>
-    <p>A new photo appears right away and is saved on the clip, so it comes back
-       after a restart or sleep. The photo is the last stop when you change themes:
-       press <b>D1</b> to move between the moods and the photo.</p>
+    <summary>Using the photos on the clip</summary>
+    <p>The clip keeps up to 10 photos, saved so they come back after a restart or
+       sleep. A new photo goes on screen right away.</p>
+    <p>On the clip, the photos are the last stop when you change themes. Press
+       <b>D1</b> to move between the moods and the photos, then <b>D2</b> to step
+       through the photos. Tap <b>D0</b> to turn on auto-cycle, which switches photo
+       every 30 seconds. On this page, the <i class="fa-solid fa-eye"></i> button
+       shows a photo straight away.</p>
   </details>
 </div>
 

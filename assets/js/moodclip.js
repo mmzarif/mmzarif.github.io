@@ -6,6 +6,7 @@
 
   const U = (n) => `41ab84${n}-da84-4441-a223-74aa03b239d3`;
   const SVC = U("00"), INFO = U("01"), CTRL = U("02"), DATA = U("03"), STATUS = U("04");
+  const THUMB = U("05");
   const CHUNK = 508;               // + 4-byte offset header = 512, the GATT maximum
 
   const $ = (id) => document.getElementById(id);
@@ -16,7 +17,8 @@
     reset: $("mc-reset"), meter: $("mc-meter-fill"), coverage: $("mc-coverage-text"),
     preview: $("mc-preview"), previewSize: $("mc-preview-size"),
     connect: $("mc-connect"), connState: $("mc-conn-state"), codeRow: $("mc-code-row"),
-    code: $("mc-code"), send: $("mc-send"), remove: $("mc-remove"),
+    code: $("mc-code"), send: $("mc-send"), sendNote: $("mc-send-note"),
+    library: $("mc-library"), libCount: $("mc-lib-count"), libGrid: $("mc-lib-grid"),
     progress: $("mc-progress"), progressFill: $("mc-progress-fill"), msg: $("mc-msg"),
   };
 
@@ -230,21 +232,31 @@
 
   // ───────────────────────── bluetooth ─────────────────────────
 
+  // Photos stored on the clip. `mask` bit n = slot n is used; `shown` is the
+  // slot on screen (-1 = a mood is showing). Thumbnails are cached per slot.
+  const lib = { authed: false, max: 1, tw: 0, th: 0, mask: 0, shown: -1, thumbs: new Map() };
+  const used = () => [...Array(lib.max).keys()].filter((i) => (lib.mask >> i) & 1);
+  const isFull = () => used().length >= lib.max;
+
   function say(text, kind) {
     el.msg.textContent = text;
     el.msg.className = "mc-msg" + (kind ? ` mc-${kind}` : "");
   }
 
   function updateSend() {
-    el.send.disabled = !(bt.device && image && /^\d{4}$/.test(el.code.value) && !bt.busy);
-    el.remove.disabled = !(bt.device && /^\d{4}$/.test(el.code.value) && !bt.busy);
+    const ready = bt.device && lib.authed && image && !bt.busy;
+    el.send.disabled = !ready || isFull();
+    el.sendNote.hidden = !(lib.authed && isFull());
+    el.sendNote.textContent = image
+      ? `The clip is full (${lib.max} photos). Delete one, or use “Replace” on a photo below.`
+      : `The clip is full (${lib.max} photos). Delete one to make room.`;
+    el.libGrid.querySelectorAll("button").forEach((b) => { b.disabled = bt.busy; });
+    el.libGrid.querySelectorAll(".mc-replace").forEach((b) => { b.hidden = !(image && isFull()); });
   }
+
   el.code.addEventListener("input", () => {
     el.code.value = el.code.value.replace(/\D/g, "").slice(0, 4);
-    updateSend();
-  });
-  el.code.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !el.send.disabled) el.send.click();
+    if (/^\d{4}$/.test(el.code.value) && bt.device && !lib.authed) unlock();
   });
 
   // Status notifications go to whoever is waiting, oldest first.
@@ -264,6 +276,46 @@
     });
   }
 
+  const ERRORS = {
+    "err:code": "That code doesn't match. Check the code on the clip's screen and try again.",
+    "err:size": "The clip expected a different photo size. Reconnect and try again.",
+    "err:mem": "The clip ran out of memory. Restart it and try again.",
+    "err:busy": "The clip is busy. Try again in a moment.",
+    "err:short": "Part of the photo didn't arrive. Move closer and try again.",
+    "err:crc": "The photo got garbled on the way. Try again.",
+    "err:full": "The clip is full. Delete a photo first, or replace one.",
+    "err:space": "The clip's storage is full. Delete a photo first.",
+    "err:save": "The clip couldn't save the photo. Try again.",
+    "err:nofs": "The clip's storage isn't working, so it can't keep photos.",
+    "err:empty": "That photo isn't on the clip any more.",
+    "err:disconnected": "The clip disconnected.",
+  };
+  // An Error whose message is already written for the user.
+  const clipError = (s) => Object.assign(new Error(ERRORS[s] || `The clip said: ${s}`), { clip: true });
+
+  const u16 = (v) => [v & 0xff, v >> 8];
+  const u32 = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff];
+  const codeBytes = () => u16(+el.code.value);
+
+  // Send one CTRL command and wait for its status reply.
+  async function command(bytes, ms = 10000) {
+    const reply = nextStatus(ms);
+    await bt.ctrl.writeValueWithResponse(new Uint8Array(bytes));
+    return reply;
+  }
+
+  // Run one clip operation at a time: GATT allows only one request in flight,
+  // and a thumbnail download mustn't interleave with an upload.
+  let queue = Promise.resolve();
+  function exclusive(fn) {
+    const run = queue.then(async () => {
+      bt.busy = true; updateSend();
+      try { return await fn(); } finally { bt.busy = false; updateSend(); }
+    });
+    queue = run.catch(() => {});
+    return run;
+  }
+
   el.connect.addEventListener("click", async () => {
     if (bt.device) { bt.device.gatt.disconnect(); return; }
     try {
@@ -272,10 +324,14 @@
       say("Connecting…");
       const server = await device.gatt.connect();
       const svc = await server.getPrimaryService(SVC);
-      const [info, ctrl, data, status] = await Promise.all(
-        [INFO, CTRL, DATA, STATUS].map((u) => svc.getCharacteristic(u)));
+      const [info, ctrl, data, status, thumb] = await Promise.all(
+        [INFO, CTRL, DATA, STATUS, THUMB].map((u) => svc.getCharacteristic(u)));
 
-      const [w, h] = new TextDecoder().decode(await info.readValue()).split(",").map(Number);
+      // "W,H,rgb565le,MAX,TW,TH"
+      const f = new TextDecoder().decode(await info.readValue()).split(",");
+      const w = +f[0], h = +f[1];
+      Object.assign(lib, { authed: false, max: +f[3] || 1, tw: +f[4] || 0, th: +f[5] || 0,
+                           mask: 0, shown: -1, thumbs: new Map() });
       if (w > 0 && h > 0 && (w !== W || h !== H)) {
         W = w; H = h;
         if (image) resetCrop();
@@ -283,16 +339,16 @@
 
       await status.startNotifications();
       status.addEventListener("characteristicvaluechanged", onStatus);
-      Object.assign(bt, { device, ctrl, data, status, waiters: [] });
+      Object.assign(bt, { device, ctrl, data, status, thumb, waiters: [] });
       device.addEventListener("gattserverdisconnected", onDisconnected);
 
       el.connState.textContent = `Connected to ${device.name || "MoodClip"} (${W} × ${H} screen)`;
       el.connect.innerHTML = '<i class="fa-brands fa-bluetooth-b"></i> Disconnect';
       el.codeRow.hidden = false;
       el.code.value = "";
+      el.code.disabled = false;
       el.code.focus();
-      say(image ? "Type the 4-digit code shown on the clip, then send."
-                : "Type the code shown on the clip, and choose a photo above.");
+      say("Type the 4-digit code shown on the clip.");
       updateSend();
     } catch (err) {
       if (err.name === "NotFoundError") say("No clip chosen.");
@@ -301,42 +357,152 @@
   });
 
   function onDisconnected() {
-    Object.assign(bt, { device: null, ctrl: null, data: null, status: null, busy: false });
+    Object.assign(bt, { device: null, ctrl: null, data: null, status: null, thumb: null, busy: false });
     bt.waiters.forEach((w) => w("err:disconnected"));
     bt.waiters = [];
+    lib.authed = false;
     el.connState.textContent = "Not connected";
     el.connect.innerHTML = '<i class="fa-brands fa-bluetooth-b"></i> Connect to clip';
     el.codeRow.hidden = true;
+    el.library.hidden = true;
     el.progress.hidden = true;
     updateSend();
   }
 
-  const ERRORS = {
-    "err:code": "That code doesn't match. Check the code on the clip's screen and try again.",
-    "err:size": "The clip expected a different photo size. Reconnect and try again.",
-    "err:mem": "The clip ran out of memory. Restart it and try again.",
-    "err:busy": "The clip is still saving the last photo. Try again in a moment.",
-    "err:short": "Part of the photo didn't arrive. Move closer and try again.",
-    "err:crc": "The photo got garbled on the way. Try again.",
-    "err:disconnected": "The clip disconnected.",
-  };
-  // An Error whose message is already written for the user.
-  const clipError = (s) => Object.assign(new Error(ERRORS[s] || `The clip said: ${s}`), { clip: true });
-
-  function u16(v) { return [v & 0xff, v >> 8]; }
-  function u32(v) { return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >>> 24) & 0xff]; }
-
-  el.send.addEventListener("click", async () => {
-    if (!bt.device || !image) return;
-    const { bytes } = renderFrame();
-    const code = +el.code.value;
-    bt.busy = true; updateSend();
-    try {
+  // Check the code by asking for the photo list.
+  function unlock() {
+    return exclusive(async () => {
       say("Checking the code…");
-      let reply = nextStatus(5000);
-      await bt.ctrl.writeValueWithResponse(
-        new Uint8Array([0x53, ...u16(code), ...u32(bytes.length), ...u32(crc32(bytes))]));
-      let s = await reply;
+      const s = await command(["L".charCodeAt(0), ...codeBytes()], 5000);
+      if (s === "err:code") {
+        el.code.value = "";
+        say(ERRORS["err:code"], "error");
+        return;
+      }
+      lib.authed = true;
+      el.code.disabled = true;
+      el.library.hidden = false;
+      applyList(s);
+      say(image ? "Unlocked. Add your photo to the clip, or manage the photos below."
+                : "Unlocked. Choose a photo above to add it, or manage the photos below.", "ok");
+    }).then(loadThumbs).catch((err) => say(err.message, "error"));
+  }
+
+  async function refreshList() {
+    applyList(await command(["L".charCodeAt(0), ...codeBytes()], 5000));
+  }
+  function applyList(s) {
+    const m = /^list:([0-9a-f]+):([0-9a-f]+)$/.exec(s);
+    if (!m) throw clipError(s);
+    lib.mask = parseInt(m[1], 16);
+    const shown = parseInt(m[2], 16);
+    lib.shown = shown === 0xff ? -1 : shown;
+    for (const k of lib.thumbs.keys()) if (!((lib.mask >> k) & 1)) lib.thumbs.delete(k);
+    renderLibrary();
+  }
+
+  // Fetch any thumbnails we don't have yet, one at a time, drawing as they land.
+  function loadThumbs() {
+    return exclusive(async () => {
+      for (const slot of used()) {
+        if (lib.thumbs.has(slot) || !bt.device) continue;
+        const s = await command(["T".charCodeAt(0), ...codeBytes(), slot], 5000);
+        const m = /^thumb:(\d+):(\d+)$/.exec(s);
+        if (!m) continue;
+        const n = +m[2], buf = new Uint8Array(n);
+        let got = 0;
+        while (got < n) {
+          const v = new Uint8Array((await bt.thumb.readValue()).buffer);
+          if ((v[0] | (v[1] << 8)) !== got || v.length <= 2) throw new Error("Thumbnail got out of step.");
+          buf.set(v.subarray(2), got);
+          got += v.length - 2;
+        }
+        lib.thumbs.set(slot, buf);
+        drawThumb(slot);
+      }
+    }).catch((err) => say(`Couldn't load the photo list: ${err.message}`, "error"));
+  }
+
+  function renderLibrary() {
+    const slots = used();
+    el.libCount.textContent = `${slots.length} of ${lib.max}`;
+    el.libGrid.innerHTML = "";
+    if (!slots.length) {
+      el.libGrid.innerHTML = '<p class="mc-small">No photos on the clip yet.</p>';
+    }
+    slots.forEach((slot, i) => {
+      const tile = document.createElement("div");
+      tile.className = "mc-tile" + (slot === lib.shown ? " mc-shown" : "");
+      tile.dataset.slot = slot;
+      tile.innerHTML = `
+        <div class="mc-thumb"><canvas width="${lib.tw}" height="${lib.th}"></canvas>
+          ${slot === lib.shown ? '<span class="mc-badge">On screen</span>' : ""}</div>
+        <div class="mc-tile-row">
+          <span class="mc-small">Photo ${i + 1}</span>
+          <span class="mc-tile-btns">
+            <button type="button" class="mc-icon mc-view" title="Show on the clip"
+                    aria-label="Show photo ${i + 1} on the clip"><i class="fa-solid fa-eye"></i></button>
+            <button type="button" class="mc-icon mc-del" title="Delete from the clip"
+                    aria-label="Delete photo ${i + 1}"><i class="fa-solid fa-trash"></i></button>
+          </span>
+        </div>
+        <button type="button" class="mc-btn mc-btn-quiet mc-replace" hidden>Replace with new photo</button>`;
+      tile.querySelector(".mc-view").onclick = () => viewSlot(slot);
+      tile.querySelector(".mc-del").onclick = () => deleteSlot(slot, i + 1);
+      tile.querySelector(".mc-replace").onclick = () => sendPhoto(slot, i + 1);
+      el.libGrid.appendChild(tile);
+      drawThumb(slot);
+    });
+    updateSend();
+  }
+
+  function drawThumb(slot) {
+    const data = lib.thumbs.get(slot);
+    const cv = el.libGrid.querySelector(`.mc-tile[data-slot="${slot}"] canvas`);
+    if (!data || !cv) return;
+    const id = new ImageData(lib.tw, lib.th);
+    for (let i = 0, o = 0; o < data.length; i += 4, o += 2) {
+      const v = data[o] | (data[o + 1] << 8);
+      id.data[i] = ((v >> 11) & 31) * 255 / 31;
+      id.data[i + 1] = ((v >> 5) & 63) * 255 / 63;
+      id.data[i + 2] = (v & 31) * 255 / 31;
+      id.data[i + 3] = 255;
+    }
+    cv.getContext("2d").putImageData(id, 0, 0);
+    cv.parentElement.classList.add("mc-loaded");
+  }
+
+  function viewSlot(slot) {
+    exclusive(async () => {
+      const s = await command(["V".charCodeAt(0), ...codeBytes(), slot]);
+      if (s !== "ok") throw clipError(s);
+      await refreshList();
+      say("Showing that photo on the clip.", "ok");
+    }).catch((err) => say(err.clip ? err.message : `Couldn't show it: ${err.message}`, "error"));
+  }
+
+  function deleteSlot(slot, n) {
+    if (!confirm(`Delete photo ${n} from the clip?`)) return;
+    exclusive(async () => {
+      const s = await command(["X".charCodeAt(0), ...codeBytes(), slot]);
+      if (s !== "ok") throw clipError(s);
+      lib.thumbs.delete(slot);
+      await refreshList();
+      say(`Photo ${n} deleted.`, "ok");
+    }).catch((err) => say(err.clip ? err.message : `Couldn't delete it: ${err.message}`, "error"));
+  }
+
+  el.send.addEventListener("click", () => sendPhoto(0xff));
+
+  // slot 0xff = the clip picks the first free slot; otherwise replace that one.
+  function sendPhoto(slot, replacing) {
+    if (!bt.device || !image) return;
+    if (replacing && !confirm(`Replace photo ${replacing} with your new photo?`)) return;
+    exclusive(async () => {
+      const { bytes } = renderFrame();
+      say("Starting…");
+      let s = await command(["S".charCodeAt(0), ...codeBytes(), ...u32(bytes.length),
+                             ...u32(crc32(bytes)), slot], 5000);
       if (s !== "ready") throw clipError(s);
 
       el.progress.hidden = false;
@@ -351,38 +517,19 @@
       }
 
       say("Saving on the clip…");
-      reply = nextStatus(10000);
-      await bt.ctrl.writeValueWithResponse(new Uint8Array([0x43]));
-      s = await reply;
-      if (s === "ok") say("Done! Your photo is on the clip.", "ok");
-      else if (s === "ok:unsaved") say("It's showing on the clip, but couldn't be saved, so it'll be gone after a restart.", "warn");
-      else throw clipError(s);
-    } catch (err) {
-      say(err.clip ? err.message : `Sending failed: ${err.message}`, "error");
-    } finally {
-      bt.busy = false;
-      el.progress.hidden = true;
-      el.progressFill.style.width = "0";
-      updateSend();
-    }
-  });
-
-  el.remove.addEventListener("click", async () => {
-    if (!bt.device) return;
-    if (!confirm("Remove the photo from the clip?")) return;
-    bt.busy = true; updateSend();
-    try {
-      const reply = nextStatus(5000);
-      await bt.ctrl.writeValueWithResponse(new Uint8Array([0x58, ...u16(+el.code.value)]));
-      const s = await reply;
+      s = await command(["C".charCodeAt(0)]);
       if (s !== "ok") throw clipError(s);
-      say("Photo removed from the clip.", "ok");
-    } catch (err) {
-      say(err.clip ? err.message : `Couldn't remove it: ${err.message}`, "error");
-    } finally {
-      bt.busy = false; updateSend();
-    }
-  });
+      if (slot !== 0xff) lib.thumbs.delete(slot);
+      await refreshList();
+      say(replacing ? `Done! Photo ${replacing} replaced, and it's on screen now.`
+                    : "Done! Your photo is on the clip.", "ok");
+    }).catch((err) => say(err.clip ? err.message : `Sending failed: ${err.message}`, "error"))
+      .finally(() => {
+        el.progress.hidden = true;
+        el.progressFill.style.width = "0";
+        loadThumbs();
+      });
+  }
 
   // Standard CRC-32 (zlib / IEEE), matching the firmware.
   const CRC_TABLE = (() => {
